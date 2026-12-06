@@ -1,0 +1,11 @@
+# Test and tooling dependencies, constrained to the runtime lock.
+-c base.txt
+-r base.txt
+pytest
+pytest-asyncio
+testcontainers
+black
+flake8
+mypy
+pip-tools
+setuptools

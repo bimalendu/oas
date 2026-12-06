@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+@theme {
+  /* Odia is Unicode text; Noto Sans Oriya is bundled with the offline work in phase 2. */
+  --font-sans: "Noto Sans", "Noto Sans Oriya", "Noto Sans Odia", system-ui, sans-serif;
+}

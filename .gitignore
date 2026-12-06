@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+frontend/.vite/
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/
+
+# Local config and secrets
+.env
+.env.*
+!.env.example
+*.pem
+.secrets/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

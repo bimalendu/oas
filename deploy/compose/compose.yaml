@@ -1,0 +1,108 @@
+# Development stack and the base for small self-hosted installs: `make up` from the repo root.
+# Every password below is a development default; override them via environment or a .env file.
+name: oas
+
+x-core-api-image: &core-api-image
+  image: oas/core-api:dev
+  build:
+    context: ../..
+    dockerfile: services/core_api/Dockerfile
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres-dev}
+      OAS_OWNER_DB_PASSWORD: ${OAS_OWNER_DB_PASSWORD:-oas-owner-dev}
+      OAS_APP_DB_PASSWORD: ${OAS_APP_DB_PASSWORD:-oas-app-dev}
+    volumes:
+      # PostgreSQL 18 images keep data in a versioned subdirectory of /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${OAS_PG_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d oas"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  seaweedfs:
+    # S3-compatible object storage for self-hosted installs (SaaS uses Amazon S3).
+    image: chrislusf/seaweedfs:4.56
+    command:
+      - server
+      - -dir=/data
+      - -master.volumeSizeLimitMB=1024
+      - -s3
+      - -s3.port=8333
+      - -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - seaweeddata:/data
+      - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "127.0.0.1:${OAS_S3_PORT:-8333}:8333"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *core-api-image
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      OAS_MIGRATION_DATABASE_URL: postgresql+asyncpg://oas_owner:${OAS_OWNER_DB_PASSWORD:-oas-owner-dev}@postgres:5432/oas
+      OAS_DB_APP_ROLE: oas_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  core-api:
+    <<: *core-api-image
+    environment:
+      OAS_ENV: ${OAS_ENV:-dev}
+      OAS_LOG_JSON: "true"
+      OAS_DATABASE_URL: postgresql+asyncpg://oas_app:${OAS_APP_DB_PASSWORD:-oas-app-dev}@postgres:5432/oas
+      OAS_VALKEY_URL: redis://valkey:6379/0
+      # Dev serves plain HTTP on localhost; production terminates TLS and keeps this true.
+      OAS_COOKIE_SECURE: ${OAS_COOKIE_SECURE:-false}
+      # Outside dev, mount a PEM and set OAS_JWT_SIGNING_KEY_FILE; dev uses an ephemeral key.
+      # Only the frontend's NGINX reaches core-api, so trust its X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OAS_API_PORT:-8000}:8000"
+
+  frontend:
+    image: oas/frontend:dev
+    build:
+      context: ../..
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      core-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OAS_WEB_PORT:-8080}:8080"
+
+volumes:
+  pgdata:
+  valkeydata:
+  seaweeddata:

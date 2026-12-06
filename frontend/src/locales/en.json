@@ -1,0 +1,28 @@
+{
+  "appName": "Online Assessment System",
+  "language": "Language",
+  "loading": "Loading…",
+  "genericError": "Something went wrong. Please try again.",
+  "login": {
+    "title": "Sign in",
+    "organisation": "Organisation code",
+    "email": "Email",
+    "password": "Password",
+    "submit": "Sign in",
+    "submitting": "Signing in…",
+    "invalid": "The organisation code, email or password is wrong.",
+    "tooMany": "Too many attempts. Please wait a moment and try again."
+  },
+  "home": {
+    "welcome": "Welcome, {{name}}",
+    "organisation": "Organisation",
+    "roles": "Your roles",
+    "signOut": "Sign out"
+  },
+  "roles": {
+    "admin": "Administrator",
+    "author": "Author",
+    "reviewer": "Reviewer",
+    "candidate": "Candidate"
+  }
+}

@@ -1,0 +1,6 @@
+[flake8]
+max-line-length = 100
+extend-ignore = E203, E701, W503
+exclude = .venv,node_modules,build,dist,.mypy_cache,.pytest_cache
+per-file-ignores =
+    services/*/alembic/*/versions/*.py: E501

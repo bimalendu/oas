@@ -1,0 +1,15 @@
+# Build context is the repo root; send only what images need.
+**/.git
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.mypy_cache
+**/.pytest_cache
+**/node_modules
+**/dist
+e2e
+docs
+deploy
+.github
+**/.env
+**/*.pem
