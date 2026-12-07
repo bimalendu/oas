@@ -19,12 +19,21 @@ from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.valkey import ValkeyContainer
 
 from app.config import Settings
+from oas_common.bundle_crypto import generate_kek_b64
+from oas_common.storage import StorageSettings
 from app.main import create_app
 from app.migrate import upgrade_all
 from app.modules.identity import services
 from app.modules.identity.security import PasswordHasher
 from oas_common.auth import SigningKey
-from tests.helpers import BASE_URL, Database, TenantFactory, TenantInfo, bootstrap_database
+from tests.helpers import (
+    BASE_URL,
+    Database,
+    TenantFactory,
+    TenantInfo,
+    bootstrap_database,
+    seaweedfs_container,
+)
 
 PG_IMAGE = "postgres:18.7"
 VALKEY_IMAGE = "valkey/valkey:8.1-alpine"
@@ -45,6 +54,31 @@ def valkey_url() -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
+def storage_settings() -> Iterator[StorageSettings]:
+    """SeaweedFS's S3 gateway: the same object store self-hosted installs use."""
+    with seaweedfs_container() as endpoint:
+        yield StorageSettings(
+            endpoint_url=endpoint,
+            region="us-east-1",
+            access_key_id=SecretStr("test"),
+            secret_access_key=SecretStr("test"),
+            force_path_style=True,
+            media_bucket="test-media",
+            bundle_bucket="test-bundles",
+        )
+
+
+@pytest.fixture(scope="session")
+def internal_token() -> SecretStr:
+    return SecretStr(secrets.token_urlsafe(24))
+
+
+@pytest.fixture(scope="session")
+def bundle_kek() -> SecretStr:
+    return SecretStr(generate_kek_b64())
+
+
+@pytest.fixture(scope="session")
 async def database(postgres: PostgresContainer) -> Database:
     db = await bootstrap_database(postgres, "oas_test")
     # Alembic's env runs its own event loop, so run it off this one.
@@ -58,7 +92,14 @@ def signing_key() -> SigningKey:
 
 
 @pytest.fixture(scope="session")
-def settings(database: Database, valkey_url: str, signing_key: SigningKey) -> Settings:
+def settings(
+    database: Database,
+    valkey_url: str,
+    signing_key: SigningKey,
+    storage_settings: StorageSettings,
+    internal_token: SecretStr,
+    bundle_kek: SecretStr,
+) -> Settings:
     return Settings(
         env="test",
         log_level="INFO",  # pytest captures stdout; INFO lets tests see access logs
@@ -68,6 +109,10 @@ def settings(database: Database, valkey_url: str, signing_key: SigningKey) -> Se
         # Cheap hashing keeps the suite fast; production cost is covered by defaults.
         password_hash_memory_kib=1024,
         password_hash_iterations=1,
+        storage=storage_settings,
+        storage_create_buckets=True,
+        internal_token=internal_token,
+        bundle_kek=bundle_kek,
     )
 
 

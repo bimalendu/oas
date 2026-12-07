@@ -16,3 +16,7 @@ pyjwt
 cryptography
 redis
 httpx
+# Object storage (S3, SeaweedFS, moto) through an endpoint override.
+boto3
+# Workers: Celery with Valkey as the broker (redis:// URL).
+celery

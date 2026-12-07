@@ -1,0 +1,7 @@
+# workers is not an installable package: it runs from this directory (`app` package),
+# in its image and under pytest. Dependencies are pinned in /requirements.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning:testcontainers.*", "ignore::DeprecationWarning:docker.*"]

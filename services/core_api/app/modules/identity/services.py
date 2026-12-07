@@ -2,7 +2,9 @@
 set (SET LOCAL app.tenant_id), so RLS scopes every statement; tenant_id arguments are only
 used to fill columns on insert."""
 
+import asyncio
 import enum
+import secrets
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -141,11 +143,13 @@ async def get_user(session: AsyncSession, user_id: UUID) -> User:
     return user
 
 
-async def list_users(session: AsyncSession, *, limit: int, offset: int) -> Sequence[User]:
-    result = await session.execute(
-        select(User).order_by(User.created_at, User.id).limit(limit).offset(offset)
-    )
-    return result.scalars().all()
+async def list_users(
+    session: AsyncSession, *, limit: int, offset: int, role: str | None = None
+) -> Sequence[User]:
+    query = select(User).order_by(User.created_at, User.id).limit(limit).offset(offset)
+    if role is not None:
+        query = query.where(User.id.in_(select(UserRole.user_id).where(UserRole.role_code == role)))
+    return (await session.execute(query)).scalars().all()
 
 
 async def list_roles(session: AsyncSession) -> Sequence[Role]:
@@ -158,15 +162,17 @@ async def create_user(
     *,
     tenant_id: UUID,
     actor_user_id: UUID | None,
-    email: str,
+    email: str | None,
     full_name: str,
     password: str,
     roles: Iterable[str],
+    roll_number: str | None = None,
 ) -> User:
     role_codes = sorted(set(roles))
     user = User(
         tenant_id=tenant_id,
         email=email,
+        roll_number=roll_number,
         full_name=full_name,
         password_hash=await hasher.hash_async(password),
     )
@@ -175,7 +181,7 @@ async def create_user(
         async with session.begin_nested():
             await session.flush()
     except IntegrityError as exc:
-        raise Conflict("A user with this email already exists") from exc
+        raise Conflict("A user with this email or roll number already exists") from exc
     for code in role_codes:
         session.add(UserRole(tenant_id=tenant_id, user_id=user.id, role_code=code))
     await session.flush()
@@ -197,6 +203,103 @@ async def create_user(
         payload={"user_id": str(user.id), "roles": role_codes},
     )
     return user
+
+
+# Unambiguous characters only (no 0/O, 1/l/I), so printed slips can be typed without errors.
+_PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+IMPORT_HASH_CONCURRENCY = 4
+MAX_LISTED_CONFLICTS = 20
+
+
+def generate_password() -> str:
+    """Three groups of four, e.g. 'k7Qm-x3Rt-9pWz' (about 70 bits)."""
+    groups = ("".join(secrets.choice(_PASSWORD_ALPHABET) for _ in range(4)) for _ in range(3))
+    return "-".join(groups)
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateRow:
+    roll_number: str
+    full_name: str
+    email: str | None
+
+
+async def import_candidates(
+    session: AsyncSession,
+    hasher: PasswordHasher,
+    *,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    rows: Sequence[CandidateRow],
+) -> list[tuple[User, str]]:
+    """Create candidate accounts with generated passwords. All or nothing: if any roll number
+    or email already exists, nothing is created."""
+    rolls = [r.roll_number for r in rows]
+    emails = [r.email for r in rows if r.email]
+    found = await session.execute(select(User.roll_number).where(User.roll_number.in_(rolls)))
+    taken_rolls = sorted(r for r in found.scalars().all() if r is not None)
+    taken_emails = (
+        await session.execute(select(func.count()).where(User.email.in_(emails)))
+    ).scalar_one()
+    if taken_rolls or taken_emails:
+        problems = []
+        if taken_rolls:
+            listed = ", ".join(taken_rolls[:MAX_LISTED_CONFLICTS])
+            more = len(taken_rolls) - MAX_LISTED_CONFLICTS
+            problems.append(
+                f"{len(taken_rolls)} roll numbers already exist: {listed}"
+                + (f" and {more} more" if more > 0 else "")
+            )
+        if taken_emails:
+            problems.append(f"{taken_emails} emails are already in use")
+        raise Conflict("; ".join(problems))
+
+    passwords = [generate_password() for _ in rows]
+    limit = asyncio.Semaphore(IMPORT_HASH_CONCURRENCY)
+
+    async def hash_one(password: str) -> str:
+        async with limit:
+            return await hasher.hash_async(password)
+
+    hashes = await asyncio.gather(*(hash_one(p) for p in passwords))
+    users = [
+        User(
+            tenant_id=tenant_id,
+            roll_number=row.roll_number,
+            email=row.email,
+            full_name=row.full_name,
+            password_hash=password_hash,
+        )
+        for row, password_hash in zip(rows, hashes, strict=True)
+    ]
+    session.add_all(users)
+    try:
+        async with session.begin_nested():
+            await session.flush()
+    except IntegrityError as exc:  # a concurrent import took one of the roll numbers
+        raise Conflict("Some candidates already exist; reload and try again") from exc
+    session.add_all(
+        UserRole(tenant_id=tenant_id, user_id=u.id, role_code="candidate") for u in users
+    )
+    await session.flush()
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        action="user.candidates_imported",
+        target_type="tenant",
+        target_id=tenant_id,
+        details={"count": len(users)},
+    )
+    for u in users:
+        await emit(
+            session,
+            outbox,
+            tenant_id=tenant_id,
+            event_type="user.created",
+            payload={"user_id": str(u.id), "roles": ["candidate"]},
+        )
+    return list(zip(users, passwords, strict=True))
 
 
 async def set_user_roles(
@@ -239,10 +342,12 @@ async def set_user_roles(
 
 
 async def authenticate(
-    session: AsyncSession, hasher: PasswordHasher, *, email: str, password: str
+    session: AsyncSession, hasher: PasswordHasher, *, login: str, password: str
 ) -> User | None:
-    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    # Always run one Argon2 verification so timing doesn't reveal whether the email exists.
+    """`login` is a normalised email (contains @) or roll number."""
+    column = User.email if "@" in login else User.roll_number
+    user = (await session.execute(select(User).where(column == login))).scalar_one_or_none()
+    # Always run one Argon2 verification so timing doesn't reveal whether the account exists.
     ok = await hasher.verify_async(password, user.password_hash if user else None)
     if user is None or not ok or user.status != "active":
         return None

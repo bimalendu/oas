@@ -14,8 +14,11 @@ from app.config import Settings
 from app.modules.identity.security import PasswordHasher
 from oas_common.auth import TokenIssuer
 from oas_common.auth.dependencies import CurrentPrincipal, require_roles
+from oas_common.bundle_crypto import KeyWrapper
 from oas_common.db import set_tenant
+from oas_common.internal import InternalTenant
 from oas_common.ratelimit import RateLimiter
+from oas_common.storage import ObjectStore
 from oas_common.tenancy import Principal
 
 
@@ -39,6 +42,16 @@ def get_rate_limiter(request: Request) -> RateLimiter:
     return limiter
 
 
+def get_store(request: Request) -> ObjectStore:
+    store: ObjectStore = request.app.state.object_store
+    return store
+
+
+def get_key_wrapper(request: Request) -> KeyWrapper:
+    wrapper: KeyWrapper = request.app.state.key_wrapper
+    return wrapper
+
+
 def _sessionmaker(request: Request) -> async_sessionmaker[AsyncSession]:
     factory: async_sessionmaker[AsyncSession] = request.app.state.sessionmaker
     return factory
@@ -53,6 +66,15 @@ async def tenant_session(
         yield session
 
 
+async def internal_tenant_session(
+    request: Request, tenant_id: InternalTenant
+) -> AsyncIterator[AsyncSession]:
+    """Like tenant_session, for internal routes: the tenant comes from the calling service."""
+    async with _sessionmaker(request)() as session, session.begin():
+        await set_tenant(session, tenant_id)
+        yield session
+
+
 async def unscoped_session(request: Request) -> AsyncIterator[AsyncSession]:
     """A transaction with no tenant yet (login, refresh). RLS hides every tenant-owned row
     until the handler calls set_tenant()."""
@@ -64,6 +86,9 @@ AppSettings = Annotated[Settings, Depends(get_settings)]
 Issuer = Annotated[TokenIssuer, Depends(get_issuer)]
 Hasher = Annotated[PasswordHasher, Depends(get_hasher)]
 Limiter = Annotated[RateLimiter, Depends(get_rate_limiter)]
+Store = Annotated[ObjectStore, Depends(get_store)]
+KeyWrap = Annotated[KeyWrapper, Depends(get_key_wrapper)]
+InternalTenantDB = Annotated[AsyncSession, Depends(internal_tenant_session, scope="function")]
 TenantDB = Annotated[AsyncSession, Depends(tenant_session, scope="function")]
 UnscopedDB = Annotated[AsyncSession, Depends(unscoped_session, scope="function")]
 Admin = Annotated[Principal, Depends(require_roles("admin"))]
@@ -73,8 +98,11 @@ __all__ = [
     "AppSettings",
     "CurrentPrincipal",
     "Hasher",
+    "InternalTenantDB",
     "Issuer",
+    "KeyWrap",
     "Limiter",
+    "Store",
     "TenantDB",
     "UnscopedDB",
 ]

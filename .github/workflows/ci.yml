@@ -52,6 +52,10 @@ jobs:
         include:
           - name: core-api
             dockerfile: services/core_api/Dockerfile
+          - name: exam-api
+            dockerfile: services/exam_api/Dockerfile
+          - name: workers
+            dockerfile: services/workers/Dockerfile
           - name: frontend
             dockerfile: frontend/Dockerfile
     steps:
@@ -79,12 +83,14 @@ jobs:
       - run: make up
       - run: make e2e PLAYWRIGHT_INSTALL_FLAGS=--with-deps
       - if: failure()
-        run: docker compose -f deploy/compose/compose.yaml logs --no-color
+        run: docker compose -f deploy/compose/compose.yaml logs --no-color --tail 300
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
-          path: e2e/playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
           retention-days: 7
       - if: always()
         run: make clean

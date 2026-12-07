@@ -17,10 +17,15 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*", "asyncpg", "asyncpg.*"]
+module = ["testcontainers.*", "asyncpg", "asyncpg.*", "boto3", "boto3.*", "botocore", "botocore.*", "celery", "celery.*", "kombu", "kombu.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+# Celery ships no type information, so its task decorators are untyped.
+module = ["app.celery_app"]
+disallow_untyped_decorators = false

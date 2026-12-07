@@ -7,7 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class CommonSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="OAS_", extra="ignore", frozen=True)
+    model_config = SettingsConfigDict(
+        env_prefix="OAS_", env_nested_delimiter="__", extra="ignore", frozen=True
+    )
 
     # "prod" is the default so that dev conveniences (ephemeral keys, plain-HTTP cookies)
     # are never switched on by accident.
@@ -26,6 +28,9 @@ class CommonSettings(BaseSettings):
 
     jwt_issuer: str = "oas-identity"
     jwt_audience: str = "oas"
+
+    # Shared secret for service-to-service calls on /internal/* routes. Unset closes them.
+    internal_token: SecretStr | None = None
 
     # Tracing exports over OTLP/HTTP; endpoint and headers use the standard OTEL_* variables.
     otel_enabled: bool = False

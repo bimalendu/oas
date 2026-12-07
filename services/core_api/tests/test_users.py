@@ -162,7 +162,7 @@ async def test_list_users_paginates(
     page2 = (await client.get(f"{API}/users?limit=2&offset=2", headers=bearer(token))).json()
     ids = [u["id"] for u in page1["items"] + page2["items"]]
     assert len(ids) == 4 and len(set(ids)) == 4
-    assert (await client.get(f"{API}/users?limit=500", headers=bearer(token))).status_code == 422
+    assert (await client.get(f"{API}/users?limit=501", headers=bearer(token))).status_code == 422
 
 
 async def test_validation_errors_do_not_echo_passwords(

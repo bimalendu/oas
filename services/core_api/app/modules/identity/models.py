@@ -66,13 +66,18 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
         UniqueConstraint("tenant_id", "email"),
+        UniqueConstraint("tenant_id", "roll_number"),
         CheckConstraint("status IN ('active', 'disabled')", name="status"),
         CheckConstraint("email = lower(email)", name="email_lowercase"),
+        CheckConstraint("email IS NOT NULL OR roll_number IS NOT NULL", name="login_present"),
+        CheckConstraint("roll_number ~ '^[A-Z0-9][A-Z0-9/_.-]{0,31}$'", name="roll_number_format"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
-    email: Mapped[str] = mapped_column(Text)
+    # Staff sign in with an email; candidates may have only a roll number.
+    email: Mapped[str | None] = mapped_column(Text)
+    roll_number: Mapped[str | None] = mapped_column(Text)
     full_name: Mapped[str] = mapped_column(Text)
     password_hash: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="active")

@@ -8,20 +8,28 @@ from typing import Any
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from pydantic import SecretStr
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
+from app.modules.content.api import internal_router as content_internal_router
+from app.modules.content.api import router as content_router
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.security import PasswordHasher
+from app.modules.results.api import internal_router as results_internal_router
+from app.modules.results.api import router as results_router
 from oas_common.auth import SigningKey, StaticKeySource, TokenIssuer, TokenVerifier
+from oas_common.bundle_crypto import KeyWrapper, generate_kek_b64
 from oas_common.db import create_engine, create_sessionmaker
 from oas_common.errors import install_error_handlers
 from oas_common.logging import configure_logging
 from oas_common.middleware import RequestContextMiddleware
+from oas_common.outbox import outbox_router
 from oas_common.ratelimit import RateLimiter
+from oas_common.storage import ObjectStore
 from oas_common.telemetry import setup_telemetry
 
 log = structlog.get_logger(__name__)
@@ -36,6 +44,15 @@ def load_signing_key(settings: Settings) -> SigningKey:
         log.warning("jwt_ephemeral_signing_key", reason="no key configured; tokens die on restart")
         return SigningKey.generate()
     raise RuntimeError("Set OAS_JWT_SIGNING_KEY_FILE or OAS_JWT_SIGNING_KEY in production")
+
+
+def load_key_wrapper(settings: Settings) -> KeyWrapper:
+    if settings.bundle_kek is not None:
+        return KeyWrapper(settings.bundle_kek)
+    if settings.env in ("dev", "test"):
+        log.warning("bundle_kek_ephemeral", reason="no KEK configured; exam-api can't unwrap")
+        return KeyWrapper(SecretStr(generate_kek_b64()))
+    raise RuntimeError("Set OAS_BUNDLE_KEK in production")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -62,6 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker = create_sessionmaker(engine)
         app.state.valkey = valkey
         app.state.rate_limiter = RateLimiter(valkey)
+        if settings.storage_create_buckets:
+            store: ObjectStore = app.state.object_store
+            for bucket in (settings.storage.media_bucket, settings.storage.bundle_bucket):
+                await store.ensure_bucket(bucket)
         log.info("startup")
         try:
             yield
@@ -89,6 +110,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.token_verifier = TokenVerifier(
         StaticKeySource(jwks), issuer=settings.jwt_issuer, audience=settings.jwt_audience
     )
+    app.state.object_store = ObjectStore(settings.storage)
+    app.state.key_wrapper = load_key_wrapper(settings)
     app.state.password_hasher = PasswordHasher(
         memory_kib=settings.password_hash_memory_kib,
         iterations=settings.password_hash_iterations,
@@ -124,5 +147,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(body, headers={"Cache-Control": "public, max-age=300"})
 
     app.include_router(identity_router)
+    app.include_router(content_router)
+    app.include_router(results_router)
+    app.include_router(content_internal_router)
+    app.include_router(results_internal_router)
+    app.include_router(outbox_router(("identity", "content", "results")))
     setup_telemetry(app, service_name=settings.service_name, enabled=settings.otel_enabled)
     return app

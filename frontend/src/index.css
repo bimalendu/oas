@@ -1,6 +1,38 @@
 @import "tailwindcss";
 
 @theme {
-  /* Odia is Unicode text; Noto Sans Oriya is bundled with the offline work in phase 2. */
+  /* Odia is Unicode text, set in Noto Sans Oriya (bundled, so it works offline). */
   --font-sans: "Noto Sans", "Noto Sans Oriya", "Noto Sans Odia", system-ui, sans-serif;
+}
+
+/* Editor content (Tailwind's reset removes list markers). */
+.ProseMirror-oas ul {
+  list-style: disc;
+  padding-inline-start: 1.5rem;
+}
+.ProseMirror-oas ol {
+  list-style: decimal;
+  padding-inline-start: 1.5rem;
+}
+.ProseMirror-oas p {
+  margin-block: 0.25rem;
+}
+.ProseMirror-oas .ProseMirror-selectednode {
+  outline: 2px solid var(--color-blue-500);
+}
+
+/* KaTeX: keep long formulas inside narrow (mobile) screens. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+@media print {
+  body {
+    background: white;
+  }
+  .print-sheet {
+    border: none;
+    box-shadow: none;
+  }
 }

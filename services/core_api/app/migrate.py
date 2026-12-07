@@ -7,7 +7,7 @@ from alembic import command
 from alembic.config import Config
 
 # Order matters only if a later module's migration needs an earlier one's schema to exist.
-MODULES = ("identity",)
+MODULES = ("identity", "content", "results")
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
 
 

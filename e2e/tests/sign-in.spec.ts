@@ -13,7 +13,7 @@ test("unauthenticated visitors are sent to sign in", async ({ page }) => {
 test("wrong password shows an error without signing in", async ({ page }) => {
   await page.goto("/login");
   await page.getByLabel("Organisation code").fill(tenant);
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Email or roll number").fill(email);
   await page.getByLabel("Password").fill("definitely-wrong");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("alert")).toContainText("wrong");
@@ -23,7 +23,7 @@ test("wrong password shows an error without signing in", async ({ page }) => {
 test("admin signs in, survives a reload, switches to Odia and signs out", async ({ page }) => {
   await page.goto("/login");
   await page.getByLabel("Organisation code").fill(tenant);
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Email or roll number").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 

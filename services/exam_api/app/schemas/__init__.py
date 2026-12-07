@@ -1,0 +1,238 @@
+"""Request and response schemas for exam-api."""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+
+OptionKey = Literal["A", "B", "C", "D", "E", "F", "G", "H"]
+SessionStatus = Literal["active", "submitted"]
+ClientEventType = Literal[
+    "visibility_hidden", "visibility_visible", "window_blur", "fullscreen_exit", "offline"
+]
+MAX_SEQ = 2**53 - 1  # the largest integer a browser can hold exactly
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# --- exams (admin) ---------------------------------------------------------------------------
+
+
+class ExamRules(_Model):
+    # When false, time a candidate spent offline extends their deadline (up to window end).
+    offline_time_counts: bool = True
+    # Log tab switches, window blur and fullscreen exits to session events.
+    integrity_log: bool = True
+    # Resuming on a different device needs an admin's approval.
+    device_switch_requires_approval: bool = True
+    # Candidates see their score once it is ready.
+    show_results: bool = True
+
+
+class ExamCreate(_Model):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    paper_id: UUID
+    window_start: AwareDatetime
+    window_end: AwareDatetime
+    duration_minutes: Annotated[int, Field(ge=1, le=600)]
+    offline_grace_minutes: Annotated[int, Field(ge=0, le=120)] = 5
+    rules: ExamRules = Field(default_factory=ExamRules)
+
+    @model_validator(mode="after")
+    def _window(self) -> "ExamCreate":
+        if self.window_end <= self.window_start:
+            raise ValueError("the window must end after it starts")
+        return self
+
+
+class ExamSetOut(_Model):
+    paper_set_id: UUID
+    label: str
+
+
+class ExamCounts(_Model):
+    enrolled: int
+    started: int
+    submitted: int
+    needs_review: int
+    pending_device_approvals: int
+
+
+class ExamOut(_Model):
+    id: UUID
+    title: str
+    paper_id: UUID
+    window_start: datetime
+    window_end: datetime
+    duration_seconds: int
+    offline_grace_seconds: int
+    rules: ExamRules
+    total_marks: Decimal
+    sets: list[ExamSetOut]
+    counts: ExamCounts
+
+
+class EnrolRequest(_Model):
+    user_ids: list[UUID] = Field(min_length=1, max_length=5000)
+
+
+class EnrolResult(_Model):
+    enrolled: int
+    already_enrolled: int
+
+
+class EnrolmentRow(_Model):
+    user_id: UUID
+    paper_set_label: str
+    session_id: UUID | None
+    session_status: SessionStatus | None
+    started_at: datetime | None
+    submitted_at: datetime | None
+    submit_reason: str | None
+    needs_review: bool
+    review_reasons: list[str]
+    offline_ms: int
+    awaiting_device_approval: bool
+
+
+# --- candidate -----------------------------------------------------------------------------
+
+
+class SessionBrief(_Model):
+    id: UUID
+    status: SessionStatus
+    server_deadline: datetime
+
+
+class MyExam(_Model):
+    exam_id: UUID
+    title: str
+    window_start: datetime
+    window_end: datetime
+    duration_seconds: int
+    total_marks: Decimal
+    # The encrypted bundle can be fetched (and cached for offline use) before the start;
+    # the key to open it comes only from POST /sessions/start.
+    bundle_url: str
+    bundle_sha256: str
+    rules: ExamRules
+    session: SessionBrief | None
+
+
+class StartRequest(_Model):
+    exam_id: UUID
+    # A random id the browser keeps in local storage, to detect a switch of device.
+    device_id: UUID
+
+
+class StartResponse(_Model):
+    session_id: UUID
+    exam_id: UUID
+    paper_set_id: UUID
+    bundle_url: str
+    bundle_sha256: str
+    key: str  # base64 AES-256-GCM key for the bundle
+    status: SessionStatus
+    server_deadline: datetime
+    close_at: datetime
+    server_time: datetime
+    rules: ExamRules
+
+
+class AnswerIn(_Model):
+    question_id: UUID
+    selected: list[OptionKey] = Field(max_length=8)
+    client_seq: Annotated[int, Field(ge=1, le=MAX_SEQ)]
+    client_ts: AwareDatetime
+
+
+class AutosaveRequest(_Model):
+    answers: list[AnswerIn] = Field(min_length=1, max_length=200)
+
+
+class AutosaveResponse(_Model):
+    # Answers the server now holds (applied, or superseded by a higher seq it already had).
+    accepted: list[UUID]
+    # Answers refused because they arrived after the session closed with a late timestamp.
+    rejected: list[UUID]
+    status: SessionStatus
+    server_deadline: datetime
+    server_time: datetime
+
+
+class Clock(_Model):
+    status: SessionStatus
+    server_deadline: datetime
+    close_at: datetime
+    server_time: datetime
+
+
+class SavedAnswer(_Model):
+    question_id: UUID
+    selected: list[str]
+    client_seq: int
+
+
+class SessionState(Clock):
+    session_id: UUID
+    exam_id: UUID
+    answers: list[SavedAnswer]
+
+
+class EventIn(_Model):
+    id: UUID  # generated by the client; retries are deduplicated on it
+    type: ClientEventType
+    client_ts: AwareDatetime
+    duration_ms: Annotated[int, Field(ge=0, le=24 * 3600 * 1000)] | None = None
+
+
+class EventsRequest(_Model):
+    events: list[EventIn] = Field(min_length=1, max_length=100)
+
+
+class EventsResult(_Model):
+    recorded: int
+    server_deadline: datetime
+
+
+class SubmitRequest(_Model):
+    # When the candidate pressed submit (it may reach us later, after an offline spell).
+    client_ts: AwareDatetime
+
+
+class SubmitResponse(Clock):
+    submitted_at: datetime
+
+
+# --- internal (workers) --------------------------------------------------------------------
+
+
+class ScoringAnswer(_Model):
+    question_id: UUID
+    selected: list[str]
+
+
+class ScoringData(_Model):
+    session_id: UUID
+    exam_id: UUID
+    user_id: UUID
+    paper_set_id: UUID
+    status: SessionStatus
+    needs_review: bool
+    show_results: bool
+    answers: list[ScoringAnswer]
+
+
+class SweepResult(_Model):
+    closed: int

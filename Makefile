@@ -8,6 +8,8 @@ BIN := $(abspath $(VENV))/bin
 COMPOSE := docker compose -f deploy/compose/compose.yaml
 LIB := libs/oas_common
 CORE := services/core_api
+EXAM := services/exam_api
+WORKERS := services/workers
 PY_SRC := libs services
 PIP_COMPILE := $(BIN)/pip-compile --quiet --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url
 # CI passes --with-deps to also install the browsers' system libraries.
@@ -41,7 +43,7 @@ e2e/node_modules/.package-lock.json: e2e/package-lock.json
 
 # --- stack ----------------------------------------------------------------------------------
 
-up: ## Full stack in Docker Compose (Postgres, Valkey, SeaweedFS, core-api, frontend); waits until healthy
+up: ## Full stack in Docker Compose (Postgres, Valkey, SeaweedFS, APIs, workers, frontend); waits until healthy
 	$(COMPOSE) up --build --detach --wait
 
 down: ## Stop the stack (data volumes are kept)
@@ -62,6 +64,7 @@ build: ## Build the service images
 migrate: ## Alembic upgrade for every module schema
 	$(COMPOSE) up --detach --wait postgres
 	$(COMPOSE) run --rm --build migrate
+	$(COMPOSE) run --rm --build migrate-exam
 
 seed: ## Create the demo tenant and its admin (idempotent; needs `make up`)
 	$(COMPOSE) exec -T -e OAS_BOOTSTRAP_ADMIN_PASSWORD='$(DEMO_ADMIN_PASSWORD)' core-api \
@@ -73,6 +76,8 @@ seed: ## Create the demo tenant and its admin (idempotent; needs `make up`)
 test: venv ## Backend unit and integration tests (testcontainers; needs Docker)
 	cd $(LIB) && $(BIN)/pytest
 	cd $(CORE) && $(BIN)/pytest
+	cd $(EXAM) && $(BIN)/pytest
+	cd $(WORKERS) && $(BIN)/pytest
 
 lint: lint-python lint-frontend ## black --check, flake8, mypy, eslint, tsc, prettier --check
 
@@ -81,6 +86,8 @@ lint-python: venv
 	$(BIN)/flake8 $(PY_SRC)
 	cd $(LIB) && $(BIN)/mypy --config-file $(CURDIR)/pyproject.toml src tests
 	cd $(CORE) && $(BIN)/mypy --config-file $(CURDIR)/pyproject.toml app tests
+	cd $(EXAM) && $(BIN)/mypy --config-file $(CURDIR)/pyproject.toml app tests
+	cd $(WORKERS) && $(BIN)/mypy --config-file $(CURDIR)/pyproject.toml app tests
 
 lint-frontend: frontend/node_modules/.package-lock.json e2e/node_modules/.package-lock.json
 	cd frontend && npm run lint && npm run typecheck && npm run format:check
@@ -94,7 +101,7 @@ fmt: venv frontend/node_modules/.package-lock.json e2e/node_modules/.package-loc
 e2e: e2e/node_modules/.package-lock.json seed ## Playwright against the running stack (run `make up` first)
 	cd e2e && npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
 	cd e2e && E2E_ADMIN_EMAIL='$(DEMO_ADMIN_EMAIL)' E2E_ADMIN_PASSWORD='$(DEMO_ADMIN_PASSWORD)' \
-		E2E_TENANT='$(DEMO_TENANT)' npx playwright test
+		E2E_TENANT='$(DEMO_TENANT)' E2E_COMPOSE_FILE='$(CURDIR)/deploy/compose/compose.yaml' npx playwright test
 
 lock: venv ## Re-resolve requirements/*.txt from requirements/*.in (pip-compile, hashed)
 	cd requirements && $(PIP_COMPILE) -o base.txt base.in && $(PIP_COMPILE) -o dev.txt dev.in

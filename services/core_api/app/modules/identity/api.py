@@ -26,11 +26,15 @@ from oas_common.ratelimit import RateLimiter
 from . import services
 from .models import Consent, User
 from .schemas import (
+    CandidateImport,
+    CandidateImportResult,
     ConsentGrant,
     ConsentOut,
     ConsentPurpose,
     LoginRequest,
+    ImportedCandidate,
     MeOut,
+    RoleCode,
     RoleOut,
     RolesUpdate,
     TenantOut,
@@ -58,6 +62,7 @@ def _user_out(user: User, roles: list[str]) -> UserOut:
         {
             "id": user.id,
             "email": user.email,
+            "roll_number": user.roll_number,
             "full_name": user.full_name,
             "status": user.status,
             "roles": roles,
@@ -129,8 +134,8 @@ async def login(
     limiter: Limiter,
 ) -> TokenResponse:
     ip = _client_ip(request)
-    # Hash the account so neither emails nor raw addresses end up as Valkey keys.
-    account = hashlib.sha256(f"{body.tenant}\x00{body.email}\x00{ip}".encode()).hexdigest()[:32]
+    # Hash the account so neither logins nor raw addresses end up as Valkey keys.
+    account = hashlib.sha256(f"{body.tenant}\x00{body.login}\x00{ip}".encode()).hexdigest()[:32]
     ip_key = hashlib.sha256(ip.encode()).hexdigest()[:32]
     await _enforce(
         limiter,
@@ -148,7 +153,7 @@ async def login(
     tenant_id = await services.resolve_tenant_id(db, body.tenant)
     if tenant_id is None:
         await hasher.verify_async(body.password, None)  # same timing as a wrong password
-        raise Unauthorized("Invalid organisation, email or password")
+        raise Unauthorized("Invalid organisation, login or password")
     await _enforce(
         limiter,
         f"login:tenant:{tenant_id}",
@@ -157,9 +162,9 @@ async def login(
     )
 
     await set_tenant(db, tenant_id)
-    user = await services.authenticate(db, hasher, email=body.email, password=body.password)
+    user = await services.authenticate(db, hasher, login=body.login, password=body.password)
     if user is None:
-        raise Unauthorized("Invalid organisation, email or password")
+        raise Unauthorized("Invalid organisation, login or password")
 
     roles = (await services.roles_for(db, [user.id]))[user.id]
     refresh = await services.issue_refresh_token(
@@ -280,6 +285,7 @@ async def create_user(body: UserCreate, admin: Admin, db: TenantDB, hasher: Hash
         tenant_id=admin.tenant_id,
         actor_user_id=admin.user_id,
         email=body.email,
+        roll_number=body.roll_number,
         full_name=body.full_name,
         password=body.password,
         roles=body.roles,
@@ -287,14 +293,40 @@ async def create_user(body: UserCreate, admin: Admin, db: TenantDB, hasher: Hash
     return _user_out(user, sorted(set(body.roles)))
 
 
+@router.post(
+    "/users/import", response_model=CandidateImportResult, status_code=status.HTTP_201_CREATED
+)
+async def import_candidates(
+    body: CandidateImport, admin: Admin, db: TenantDB, hasher: Hasher
+) -> CandidateImportResult:
+    """Create candidate accounts from a roster (the UI parses the CSV). The generated passwords
+    are returned once, for printing, and never again."""
+    created = await services.import_candidates(
+        db,
+        hasher,
+        tenant_id=admin.tenant_id,
+        actor_user_id=admin.user_id,
+        rows=[services.CandidateRow(c.roll_number, c.full_name, c.email) for c in body.candidates],
+    )
+    return CandidateImportResult(
+        created=[
+            ImportedCandidate(
+                id=u.id, roll_number=u.roll_number or "", full_name=u.full_name, password=p
+            )
+            for u, p in created
+        ]
+    )
+
+
 @router.get("/users", response_model=UserList)
 async def list_users(
     _admin: Admin,
     db: TenantDB,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    role: RoleCode | None = None,
 ) -> UserList:
-    users = await services.list_users(db, limit=limit, offset=offset)
+    users = await services.list_users(db, limit=limit, offset=offset, role=role)
     roles = await services.roles_for(db, [u.id for u in users])
     return UserList(items=[_user_out(u, roles[u.id]) for u in users], limit=limit, offset=offset)
 

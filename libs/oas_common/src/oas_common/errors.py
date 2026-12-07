@@ -18,10 +18,18 @@ class AppError(Exception):
     code = "internal_error"
     title = "Internal server error"
 
-    def __init__(self, detail: str | None = None, *, headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        detail: str | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+        code: str | None = None,
+    ):
         super().__init__(detail or self.title)
         self.detail = detail
         self.headers = headers or {}
+        if code is not None:
+            self.code = code  # a more specific machine-readable code for clients
 
 
 class BadRequest(AppError):
@@ -55,6 +63,12 @@ class Conflict(AppError):
     status_code = 409
     code = "conflict"
     title = "Conflict"
+
+
+class ServiceUnavailable(AppError):
+    status_code = 503
+    code = "service_unavailable"
+    title = "Service unavailable"
 
 
 class RateLimited(AppError):

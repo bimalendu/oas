@@ -4,6 +4,10 @@
       "name": "oas-dev",
       "credentials": [{ "accessKey": "oas-dev-access-key", "secretKey": "oas-dev-secret-key" }],
       "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    },
+    {
+      "name": "anonymous",
+      "actions": ["Read:oas-bundles"]
     }
   ]
 }

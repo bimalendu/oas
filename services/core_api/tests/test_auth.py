@@ -18,7 +18,7 @@ async def test_login_issues_access_token_and_secure_cookies(
         f"{API}/auth/login",
         json={
             "tenant": t.slug.upper(),
-            "email": t.admin_email.upper(),
+            "login": t.admin_email.upper(),
             "password": t.admin_password,
         },
     )
@@ -45,16 +45,16 @@ async def test_login_failures_are_indistinguishable(
     client: httpx.AsyncClient, tenant_factory: TenantFactory, case: str
 ) -> None:
     t = await tenant_factory()
-    payload = {"tenant": t.slug, "email": t.admin_email, "password": t.admin_password}
+    payload = {"tenant": t.slug, "login": t.admin_email, "password": t.admin_password}
     if case == "wrong_password":
         payload["password"] = "not-the-password"
     elif case == "unknown_email":
-        payload["email"] = "nobody@nowhere.test"
+        payload["login"] = "nobody@nowhere.test"
     else:
         payload["tenant"] = "no-such-tenant"
     r = await client.post(f"{API}/auth/login", json=payload)
     assert r.status_code == 401
-    assert r.json()["detail"] == "Invalid organisation, email or password"
+    assert r.json()["detail"] == "Invalid organisation, login or password"
     assert "set-cookie" not in r.headers
 
 
@@ -71,7 +71,7 @@ async def test_disabled_user_cannot_log_in_or_refresh(
     assert r.status_code == 401
     r = await client.post(
         f"{API}/auth/login",
-        json={"tenant": t.slug, "email": t.admin_email, "password": t.admin_password},
+        json={"tenant": t.slug, "login": t.admin_email, "password": t.admin_password},
     )
     assert r.status_code == 401
 
@@ -136,7 +136,7 @@ async def test_login_is_rate_limited_per_ip_and_account(
     client: httpx.AsyncClient, tenant_factory: TenantFactory
 ) -> None:
     t = await tenant_factory()
-    payload = {"tenant": t.slug, "email": t.admin_email, "password": "wrong-password"}
+    payload = {"tenant": t.slug, "login": t.admin_email, "password": "wrong-password"}
     statuses = [
         (await client.post(f"{API}/auth/login", json=payload)).status_code for _ in range(11)
     ]
@@ -190,7 +190,7 @@ async def test_login_logs_no_credentials_or_pii(
         await login_admin(client, t)
         await client.post(
             f"{API}/auth/login",
-            json={"tenant": t.slug, "email": t.admin_email, "password": "wrong-password"},
+            json={"tenant": t.slug, "login": t.admin_email, "password": "wrong-password"},
         )
     assert any(e["event"] == "request" for e in logs), "expected access-log events"
     dumped = repr(logs)

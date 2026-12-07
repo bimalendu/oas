@@ -1,5 +1,5 @@
 # Development stack and the base for small self-hosted installs: `make up` from the repo root.
-# Every password below is a development default; override them via environment or a .env file.
+# Every secret below is a development default; override them via environment or a .env file.
 name: oas
 
 x-core-api-image: &core-api-image
@@ -7,6 +7,24 @@ x-core-api-image: &core-api-image
   build:
     context: ../..
     dockerfile: services/core_api/Dockerfile
+
+x-exam-api-image: &exam-api-image
+  image: oas/exam-api:dev
+  build:
+    context: ../..
+    dockerfile: services/exam_api/Dockerfile
+
+x-workers-image: &workers-image
+  image: oas/workers:dev
+  build:
+    context: ../..
+    dockerfile: services/workers/Dockerfile
+
+# Shared by core-api and exam-api (bundle keys) and by everything that calls /internal routes.
+x-shared-secrets: &shared-secrets
+  # 32 random bytes, base64: wraps the paper bundle keys. Generate your own outside dev.
+  OAS_BUNDLE_KEK: ${OAS_BUNDLE_KEK:-kQRm/vCWXVrJ2G1yh/brgu6DWxqVS5xL4sGPiSeesbc=}
+  OAS_INTERNAL_TOKEN: ${OAS_INTERNAL_TOKEN:-oas-dev-internal-token}
 
 services:
   postgres:
@@ -71,9 +89,23 @@ services:
       disable: true
     restart: "no"
 
+  migrate-exam:
+    <<: *exam-api-image
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      OAS_MIGRATION_DATABASE_URL: postgresql+asyncpg://oas_owner:${OAS_OWNER_DB_PASSWORD:-oas-owner-dev}@postgres:5432/oas
+      OAS_DB_APP_ROLE: oas_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
   core-api:
     <<: *core-api-image
     environment:
+      <<: *shared-secrets
       OAS_ENV: ${OAS_ENV:-dev}
       OAS_LOG_JSON: "true"
       OAS_DATABASE_URL: postgresql+asyncpg://oas_app:${OAS_APP_DB_PASSWORD:-oas-app-dev}@postgres:5432/oas
@@ -81,6 +113,12 @@ services:
       # Dev serves plain HTTP on localhost; production terminates TLS and keeps this true.
       OAS_COOKIE_SECURE: ${OAS_COOKIE_SECURE:-false}
       # Outside dev, mount a PEM and set OAS_JWT_SIGNING_KEY_FILE; dev uses an ephemeral key.
+      OAS_STORAGE__ENDPOINT_URL: http://seaweedfs:8333
+      OAS_STORAGE__REGION: us-east-1
+      OAS_STORAGE__ACCESS_KEY_ID: oas-dev-access-key
+      OAS_STORAGE__SECRET_ACCESS_KEY: oas-dev-secret-key
+      OAS_STORAGE__FORCE_PATH_STYLE: "true"
+      OAS_STORAGE_CREATE_BUCKETS: "true"
       # Only the frontend's NGINX reaches core-api, so trust its X-Forwarded-For.
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
@@ -88,8 +126,54 @@ services:
         condition: service_completed_successfully
       valkey:
         condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${OAS_API_PORT:-8000}:8000"
+
+  exam-api:
+    <<: *exam-api-image
+    environment:
+      <<: *shared-secrets
+      OAS_ENV: ${OAS_ENV:-dev}
+      OAS_LOG_JSON: "true"
+      OAS_DATABASE_URL: postgresql+asyncpg://oas_app:${OAS_APP_DB_PASSWORD:-oas-app-dev}@postgres:5432/oas
+      OAS_VALKEY_URL: redis://valkey:6379/0
+      OAS_JWKS_URL: http://core-api:8000/.well-known/jwks.json
+      OAS_CORE_API_INTERNAL_URL: http://core-api:8000
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      migrate-exam:
+        condition: service_completed_successfully
+      core-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OAS_EXAM_API_PORT:-8001}:8000"
+
+  worker:
+    <<: *workers-image
+    environment:
+      <<: *shared-secrets
+      OAS_ENV: ${OAS_ENV:-dev}
+      OAS_VALKEY_URL: redis://valkey:6379/1
+      OAS_CORE_API_INTERNAL_URL: http://core-api:8000
+      OAS_EXAM_API_INTERNAL_URL: http://exam-api:8000
+    depends_on:
+      core-api:
+        condition: service_healthy
+      exam-api:
+        condition: service_healthy
+
+  beat:
+    <<: *workers-image
+    command: ["celery", "-A", "app.celery_app", "beat", "--loglevel", "INFO"]
+    environment:
+      <<: *shared-secrets
+      OAS_ENV: ${OAS_ENV:-dev}
+      OAS_VALKEY_URL: redis://valkey:6379/1
+    depends_on:
+      worker:
+        condition: service_started
 
   frontend:
     image: oas/frontend:dev
@@ -98,6 +182,8 @@ services:
       dockerfile: frontend/Dockerfile
     depends_on:
       core-api:
+        condition: service_healthy
+      exam-api:
         condition: service_healthy
     ports:
       - "127.0.0.1:${OAS_WEB_PORT:-8080}:8080"

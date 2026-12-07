@@ -5,7 +5,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 RoleCode = Literal["admin", "author", "reviewer", "candidate"]
 ConsentPurpose = Literal[
@@ -35,6 +42,27 @@ def _normalise_slug(value: str) -> str:
 
 
 TenantSlug = Annotated[str, StringConstraints(max_length=100), AfterValidator(_normalise_slug)]
+_ROLL_NUMBER = re.compile(r"^[A-Z0-9][A-Z0-9/_.-]{0,31}$")
+
+
+def _normalise_roll_number(value: str) -> str:
+    value = value.strip().upper()
+    if not _ROLL_NUMBER.match(value):
+        raise ValueError("must be 1-32 letters, digits or / _ . -, starting with a letter or digit")
+    return value
+
+
+RollNumber = Annotated[
+    str, StringConstraints(max_length=64), AfterValidator(_normalise_roll_number)
+]
+
+
+def _normalise_login(value: str) -> str:
+    """An email (staff) or a roll number (candidates)."""
+    return _normalise_email(value) if "@" in value else _normalise_roll_number(value)
+
+
+LoginId = Annotated[str, StringConstraints(max_length=254), AfterValidator(_normalise_login)]
 # Login accepts any length up to the cap so old passwords keep working if policy changes.
 LoginPassword = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 NewPassword = Annotated[str, StringConstraints(min_length=12, max_length=1024)]
@@ -47,7 +75,7 @@ class _Model(BaseModel):
 
 class LoginRequest(_Model):
     tenant: TenantSlug
-    email: Email
+    login: LoginId
     password: LoginPassword
 
 
@@ -75,7 +103,8 @@ class RoleOut(_Model):
 
 class UserOut(_Model):
     id: UUID
-    email: str
+    email: str | None
+    roll_number: str | None
     full_name: str
     status: Literal["active", "disabled"]
     roles: list[RoleCode]
@@ -87,16 +116,58 @@ class MeOut(UserOut):
 
 
 class UserCreate(_Model):
-    email: Email
+    email: Email | None = None
+    roll_number: RollNumber | None = None
     full_name: FullName
     password: NewPassword
     roles: list[RoleCode] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def _needs_login(self) -> "UserCreate":
+        if self.email is None and self.roll_number is None:
+            raise ValueError("an email or a roll number is required")
+        return self
 
 
 class UserList(_Model):
     items: list[UserOut]
     limit: int
     offset: int
+
+
+MAX_IMPORT_ROWS = 1000
+
+
+class CandidateImportRow(_Model):
+    roll_number: RollNumber
+    full_name: FullName
+    email: Email | None = None
+
+
+class CandidateImport(_Model):
+    candidates: list[CandidateImportRow] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
+
+    @model_validator(mode="after")
+    def _unique_rows(self) -> "CandidateImport":
+        rolls = [c.roll_number for c in self.candidates]
+        if len(set(rolls)) != len(rolls):
+            raise ValueError("roll numbers must be unique within the file")
+        emails = [c.email for c in self.candidates if c.email]
+        if len(set(emails)) != len(emails):
+            raise ValueError("emails must be unique within the file")
+        return self
+
+
+class ImportedCandidate(_Model):
+    id: UUID
+    roll_number: str
+    full_name: str
+    # Shown once so the admin can print credential slips; only its hash is stored.
+    password: str
+
+
+class CandidateImportResult(_Model):
+    created: list[ImportedCandidate]
 
 
 class RolesUpdate(_Model):

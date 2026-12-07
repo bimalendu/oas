@@ -24,6 +24,7 @@ dependencies = [
     "cryptography",
     "redis",
     "httpx",
+    "boto3",
 ]
 
 [tool.setuptools.packages.find]
